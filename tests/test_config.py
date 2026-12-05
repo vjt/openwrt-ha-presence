@@ -11,7 +11,7 @@ from openwrt_presence.config import (
     Config,
     ConfigError,
 )
-from openwrt_presence.domain import Mac, NodeName, PersonName
+from openwrt_presence.domain import Mac, NodeName
 
 
 def _base_config(**overrides):
@@ -327,40 +327,3 @@ class TestEventConfig:
             )
         )
         assert cfg.nodes[NodeName("ap2")].token is None
-
-
-class TestSsidPeople:
-    """A person may be an SSID: every station on it is one of their devices
-    (a guest network: the guest's MACs are unknown and change)."""
-
-    def test_person_with_ssids_only(self):
-        cfg = Config.from_dict(
-            _base_config(
-                people={
-                    "alice": {"macs": ["aa:bb:cc:dd:ee:01"]},
-                    "guest": {"ssids": ["GuestNet"]},
-                }
-            )
-        )
-        assert cfg.ssid_to_person("GuestNet") == "guest"
-        assert cfg.ssid_to_person("Mercury") is None
-        assert cfg.tracked_ssids == frozenset({"GuestNet"})
-        assert cfg.people[PersonName("guest")].macs == []
-
-    def test_person_without_macs_nor_ssids_rejected(self):
-        with pytest.raises(ConfigError, match="guest"):
-            Config.from_dict(_base_config(people={"guest": {}}))
-
-    def test_duplicate_ssid_rejected(self):
-        with pytest.raises(ConfigError, match="GuestNet"):
-            Config.from_dict(
-                _base_config(
-                    people={"a": {"ssids": ["GuestNet"]}, "b": {"ssids": ["GuestNet"]}}
-                )
-            )
-
-    def test_ssid_must_be_nonempty_string(self):
-        with pytest.raises(ConfigError, match="ssids"):
-            Config.from_dict(_base_config(people={"guest": {"ssids": [""]}}))
-        with pytest.raises(ConfigError, match="ssids"):
-            Config.from_dict(_base_config(people={"guest": {"ssids": "GuestNet"}}))

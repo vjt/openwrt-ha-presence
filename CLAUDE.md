@@ -106,10 +106,6 @@ PresenceEngine.process_event(now, event)  →  list[StateChange]  → same publi
 - If **no** exit nodes configured, everything falls back to
   `departure_timeout`. `Config.timeout_for_node(name)` owns this logic —
   don't duplicate it.
-- **SSID people** (`people.<name>.ssids`, a guest network): a MAC no
-  person lists, seen on that SSID, is theirs (`engine._ssid_macs`) and
-  departs after `departure_timeout` on any node; dropped once AWAY.
-  Push events ignore them (no SSID in the event): scrape-driven only.
 
 ## Engineering standards
 

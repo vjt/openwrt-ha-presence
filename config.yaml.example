@@ -38,6 +38,3 @@ people:
   bob:
     macs:
       - "AA:BB:CC:DD:EE:03"
-  guest:                   # any station on the guest SSID is the guest
-    ssids:
-      - "GuestNet"

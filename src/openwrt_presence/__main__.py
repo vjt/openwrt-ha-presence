@@ -224,7 +224,6 @@ def main() -> None:
         node_urls=config.node_urls,
         tracked_macs=config.tracked_macs,
         dns_cache_ttl=config.dns_cache_ttl,
-        tracked_ssids=config.tracked_ssids,
     )
 
     async def _entry() -> None:
