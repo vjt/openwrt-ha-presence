@@ -16,8 +16,14 @@ if TYPE_CHECKING:
 
 _METRIC_PREFIX = "wifi_station_signal_dbm"
 _METRIC_RE = re.compile(
-    r'^wifi_station_signal_dbm\{[^}]*mac="([^"]+)"[^}]*\}\s+(-?\d+(?:\.\d+)?)\s*$',
+    r"^wifi_station_signal_dbm\{([^}]*)\}\s+(-?\d+(?:\.\d+)?)\s*$",
 )
+_MAC_RE = re.compile(r'(?:^|,)mac="([^"]+)"')
+_IFNAME_RE = re.compile(r'(?:^|,)ifname="([^"]+)"')
+_SSID_RE = re.compile(r'(?:^|,)ssid="([^"]*)"')
+# Every wifi_network_* line carries the interface and its SSID.
+_NETWORK_PREFIX = "wifi_network_"
+_NETWORK_RE = re.compile(r"^wifi_network_\w+\{([^}]*)\}")
 
 
 class ExporterSource:
@@ -28,9 +34,11 @@ class ExporterSource:
         node_urls: dict[NodeName, str],
         tracked_macs: AbstractSet[Mac],
         dns_cache_ttl: int = 300,
+        tracked_ssids: AbstractSet[str] = frozenset(),
     ) -> None:
         self._node_urls = node_urls
         self._tracked_macs: frozenset[Mac] = frozenset(tracked_macs)
+        self._tracked_ssids: frozenset[str] = frozenset(tracked_ssids)
         self._dns_cache_ttl = dns_cache_ttl
         self._connector: aiohttp.TCPConnector | None = None
         self._session: aiohttp.ClientSession | None = None
@@ -124,21 +132,45 @@ class ExporterSource:
         node_unreachable and investigates. Silent skipping of garbage from
         an AP hides real bugs.
         """
-        readings: list[StationReading] = []
+        ifname_ssid: dict[str, str] = {}
+        stations: list[tuple[Mac, int, str | None]] = []
         for line in text.splitlines():
+            if line.startswith(_NETWORK_PREFIX):
+                n = _NETWORK_RE.match(line)
+                if_n = _IFNAME_RE.search(n.group(1)) if n is not None else None
+                ssid_n = _SSID_RE.search(n.group(1)) if n is not None else None
+                if if_n is not None and ssid_n is not None:
+                    ifname_ssid[if_n.group(1)] = ssid_n.group(1)
+                continue
             if not line.startswith(_METRIC_PREFIX):
                 continue
             m = _METRIC_RE.match(line)
-            if m is None:
+            mac_m = _MAC_RE.search(m.group(1)) if m is not None else None
+            if m is None or mac_m is None:
                 raise ValueError(f"{ap}: malformed metric line: {line!r}")
-            mac = Mac(m.group(1).lower().replace("-", ":"))
+            mac = Mac(mac_m.group(1).lower().replace("-", ":"))
             rssi = int(float(m.group(2)))
-            readings.append(StationReading(mac=mac, ap=ap, rssi=rssi))
-        return readings
+            if_m = _IFNAME_RE.search(m.group(1))
+            stations.append((mac, rssi, if_m.group(1) if if_m else None))
+        # The network line of an interface may come after its stations.
+        return [
+            StationReading(
+                mac=mac,
+                ap=ap,
+                rssi=rssi,
+                ssid=ifname_ssid.get(ifname) if ifname is not None else None,
+            )
+            for mac, rssi, ifname in stations
+        ]
 
     def _filter_tracked(self, readings: list[StationReading]) -> list[StationReading]:
-        """Keep only readings for tracked MACs."""
-        return [r for r in readings if r.mac in self._tracked_macs]
+        """Keep only readings for tracked MACs or on a tracked SSID."""
+        return [
+            r
+            for r in readings
+            if r.mac in self._tracked_macs
+            or (r.ssid is not None and r.ssid in self._tracked_ssids)
+        ]
 
     @property
     def all_nodes_unhealthy(self) -> bool:

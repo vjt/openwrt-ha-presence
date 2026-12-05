@@ -52,6 +52,10 @@ class PresenceEngine:
         self._config = config
         self._devices: dict[Mac, _DeviceTracker] = {}
         self._last_person_state: dict[PersonName, PersonState] = {}
+        # MACs seen on an SSID that stands for a person (config ssids), not
+        # listed in any person's macs. Dropped once they go AWAY: random
+        # MACs come and go.
+        self._ssid_macs: dict[Mac, PersonName] = {}
 
         # Initialise every known person to away
         for name in config.people:
@@ -70,14 +74,18 @@ class PresenceEngine:
         - If visible in the snapshot → CONNECTED, update node/rssi.
         - If not visible and was CONNECTED → DEPARTING, set departure deadline.
         - If DEPARTING and deadline passed → AWAY.
+
+        A MAC no person lists, seen on an SSID a person stands for
+        (``ssids``), is that person's device while it is on it; it departs
+        after ``departure_timeout`` on any node (the SSID going empty is
+        the person leaving) and is forgotten once AWAY.
         """
-        # Build best-RSSI-per-MAC lookup from readings (tracked MACs only)
-        tracked = [r for r in readings if self._config.mac_to_person(r.mac) is not None]
+        tracked = [r for r in readings if self._claim(r) is not None]
+        # Best-RSSI-per-MAC lookup from the tracked readings
         visible: dict[Mac, StationReading] = {}
         for r in tracked:
-            mac = r.mac
-            if mac not in visible or r.rssi > visible[mac].rssi:
-                visible[mac] = StationReading(mac=mac, ap=r.ap, rssi=r.rssi)
+            if r.mac not in visible or r.rssi > visible[r.mac].rssi:
+                visible[r.mac] = r
         self._apply_holds(now, tracked, visible)
 
         # Update visible MACs → CONNECTED
@@ -94,7 +102,11 @@ class PresenceEngine:
                 continue
             if tracker.state == DeviceState.CONNECTED:
                 tracker.state = DeviceState.DEPARTING
-                timeout = self._config.timeout_for_node(tracker.node)
+                timeout = (
+                    self._config.departure_timeout
+                    if mac in self._ssid_macs
+                    else self._config.timeout_for_node(tracker.node)
+                )
                 tracker.departure_deadline = now + timedelta(seconds=timeout)
 
         # Expire DEPARTING → AWAY
@@ -110,18 +122,27 @@ class PresenceEngine:
         # Emit changes for all affected persons
         affected: set[PersonName] = set()
         for mac in visible:
-            person = self._config.mac_to_person(mac)
+            person = self._person_of(mac)
             if person:
                 affected.add(person)
         for mac, tracker in self._devices.items():
             if tracker.state in (DeviceState.DEPARTING, DeviceState.AWAY):
-                person = self._config.mac_to_person(mac)
+                person = self._person_of(mac)
                 if person:
                     affected.add(person)
 
         changes: list[StateChange] = []
         for person in affected:
             changes.extend(self._emit_changes(person, now))
+
+        gone = [
+            mac
+            for mac in self._ssid_macs
+            if self._devices[mac].state is DeviceState.AWAY
+        ]
+        for mac in gone:
+            del self._ssid_macs[mac]
+            del self._devices[mac]
 
         return changes
 
@@ -193,6 +214,31 @@ class PresenceEngine:
     # Internal helpers
     # ------------------------------------------------------------------
 
+    def _claim(self, reading: StationReading) -> PersonName | None:
+        """Return the person *reading* belongs to, or ``None``.
+
+        A MAC listed in ``macs`` is its person's on any SSID. Otherwise a
+        station on an SSID a person stands for is theirs, and is recorded
+        in ``_ssid_macs`` so its departure can be followed.
+        """
+        person = self._config.mac_to_person(reading.mac)
+        if person is not None or reading.ssid is None:
+            return person
+        person = self._config.ssid_to_person(reading.ssid)
+        if person is not None:
+            self._ssid_macs[reading.mac] = person
+        return person
+
+    def _person_of(self, mac: Mac) -> PersonName | None:
+        """Return the person *mac* belongs to (config or SSID), or ``None``."""
+        return self._config.mac_to_person(mac) or self._ssid_macs.get(mac)
+
+    def _macs_of(self, person: PersonName) -> list[Mac]:
+        """Return the person's configured MACs plus those seen on their SSIDs."""
+        return self._config.people[person].macs + [
+            mac for mac, p in self._ssid_macs.items() if p == person
+        ]
+
     def _apply_holds(
         self,
         now: datetime,
@@ -224,14 +270,13 @@ class PresenceEngine:
         recorded RSSI (integer, possibly the default -100 sentinel from
         the tracker).
         """
-        person_cfg = self._config.people.get(person)
-        if person_cfg is None:
+        if person not in self._config.people:
             return None
 
         best: tuple[Mac, NodeName, int] | None = None
         best_rssi_val = -200
 
-        for mac in person_cfg.macs:
+        for mac in self._macs_of(person):
             tracker = self._devices.get(mac)
             if tracker is None:
                 continue
@@ -254,13 +299,13 @@ class PresenceEngine:
         assert name in self._config.people, (
             f"unknown person {name!r} — callers must iterate config.people"
         )
-        person_cfg = self._config.people[name]
+        macs = self._macs_of(name)
 
         home = False
         best_room: Room | None = None
         best_rssi: int = -200  # impossibly low
 
-        for mac in person_cfg.macs:
+        for mac in macs:
             tracker = self._devices.get(mac)
             if tracker is None:
                 continue
@@ -281,7 +326,7 @@ class PresenceEngine:
         # If all devices are DEPARTING (none CONNECTED), fall back to
         # any DEPARTING device's last known room.
         if best_room is None:
-            for mac in person_cfg.macs:
+            for mac in macs:
                 tracker = self._devices.get(mac)
                 if tracker and tracker.state == DeviceState.DEPARTING:
                     node_cfg = self._config.nodes.get(tracker.node)

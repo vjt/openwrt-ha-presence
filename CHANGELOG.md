@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 👥 **SSID people** — `people.<name>.ssids`: any station on one of those SSIDs is that person's device, home while the SSID has a station, away `departure_timeout` after it empties, on any node (a guest network: unknown, randomised MACs). A MAC listed in `macs` stays its owner's on any SSID. The exporter now reads each station's SSID from the `wifi_network_*{ifname,ssid}` lines of the same scrape (`StationReading.ssid`). SSID devices are forgotten once away
 - ⚡ **AP push events** — optional `POST /event` listener (`event_port`) with per-node bearer tokens (`nodes.<name>.token`). A pushed `assoc` moves the device to that AP's room at once and holds it there for `event_hold` seconds (default 10) against stale scrapes; `disassoc` is log-only, departures stay scrape-driven. Untracked MACs get the same 204 as tracked ones (no oracle). AP-side ucode daemon in `contrib/openwrt/` (ubus subscriber on `hostapd.*`, pushes on `sta-authorized`, async `uclient-fetch` with 2 s timeout). Needs ucode on the AP (OpenWrt 22.03+; 19.07 stays scrape-only). Measured hostapd association → MQTT delivered: 0.1–0.6 s. See `docs/plans/2026-11-01-ap-push-events.md`
 
 ## [0.6.0] — 2026-04-22

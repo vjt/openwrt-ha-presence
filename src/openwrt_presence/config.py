@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import yaml
 
@@ -38,6 +38,10 @@ class NodeConfig:
 @dataclass(frozen=True)
 class PersonConfig:
     macs: list[Mac]
+    # Every station on one of these SSIDs is one of this person's devices
+    # (a guest network: the MACs are unknown and change). A MAC in some
+    # person's ``macs`` stays that person's, whatever SSID it is on.
+    ssids: list[str] = field(default_factory=lambda: [])
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,9 @@ class Config:
     _mac_lookup: dict[Mac, PersonName] = field(
         default_factory=lambda: {}, repr=False, compare=False
     )
+    _ssid_lookup: dict[str, PersonName] = field(
+        default_factory=lambda: {}, repr=False, compare=False
+    )
 
     @staticmethod
     def _normalize_mac(mac: str) -> Mac:
@@ -87,6 +94,11 @@ class Config:
     def tracked_macs(self) -> frozenset[Mac]:
         """Return the set of all MACs known across all people."""
         return frozenset(self._mac_lookup.keys())
+
+    @property
+    def tracked_ssids(self) -> frozenset[str]:
+        """Return the set of all SSIDs that stand for a person."""
+        return frozenset(self._ssid_lookup.keys())
 
     def timeout_for_node(self, node_name: NodeName) -> int:
         """Return the appropriate timeout for *node_name*.
@@ -141,9 +153,15 @@ class Config:
 
         people: dict[PersonName, PersonConfig] = {}
         mac_lookup: dict[Mac, PersonName] = {}
+        ssid_lookup: dict[str, PersonName] = {}
         for person_name, pdata in people_raw.items():
             person = PersonName(person_name)
-            macs = [cls._normalize_mac(m) for m in pdata["macs"]]
+            if not pdata or not (pdata.get("macs") or pdata.get("ssids")):
+                raise ConfigError(
+                    f"people.{person_name} needs `macs` or `ssids` (or both)"
+                )
+            raw_macs: list[str] = pdata.get("macs") or []
+            macs = [cls._normalize_mac(m) for m in raw_macs]
             for mac in macs:
                 if mac in mac_lookup:
                     raise ConfigError(
@@ -151,7 +169,15 @@ class Config:
                         f"{mac_lookup[mac]!r}"
                     )
                 mac_lookup[mac] = person
-            people[person] = PersonConfig(macs=macs)
+            ssids = cls._parse_ssids(person_name, pdata.get("ssids") or [])
+            for ssid in ssids:
+                if ssid in ssid_lookup:
+                    raise ConfigError(
+                        f"SSID {ssid!r} is a duplicate — already assigned to "
+                        f"{ssid_lookup[ssid]!r}"
+                    )
+                ssid_lookup[ssid] = person
+            people[person] = PersonConfig(macs=macs, ssids=ssids)
 
         # --- departure_timeout ---
         if "departure_timeout" not in data:
@@ -185,7 +211,26 @@ class Config:
             event_port=event_port,
             event_hold=event_hold,
             _mac_lookup=mac_lookup,
+            _ssid_lookup=ssid_lookup,
         )
+
+    @staticmethod
+    def _parse_ssids(person: str, raw: object) -> list[str]:
+        """Validate a person's ``ssids``: a list of non-empty strings.
+
+        Raises :class:`ConfigError` otherwise.
+        """
+        error = ConfigError(
+            f"people.{person}.ssids must be a list of non-empty SSID names"
+        )
+        if not isinstance(raw, list):
+            raise error
+        ssids: list[str] = []
+        for ssid in cast("list[object]", raw):
+            if not isinstance(ssid, str) or not ssid:
+                raise error
+            ssids.append(ssid)
+        return ssids
 
     @staticmethod
     def _parse_events(
@@ -246,3 +291,7 @@ class Config:
         Use :meth:`_normalize_mac` at external boundaries.
         """
         return self._mac_lookup.get(mac)
+
+    def ssid_to_person(self, ssid: str) -> PersonName | None:
+        """Return the person an SSID stands for, or ``None``."""
+        return self._ssid_lookup.get(ssid)

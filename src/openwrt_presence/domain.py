@@ -30,6 +30,9 @@ class StationReading:
     mac: Mac  # lowercase, colon-separated
     ap: NodeName  # AP hostname (instance label)
     rssi: int  # signal strength in dBm
+    # SSID of the interface the station is on; None when the exporter
+    # does not say (no ifname label, or no wifi_network_* line for it).
+    ssid: str | None = None
 
 
 class ApEventKind(Enum):

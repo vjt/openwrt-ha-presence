@@ -90,6 +90,22 @@ Nodes marked `exit: true` use the short `departure_timeout` when a device disapp
 
 Use the `url` override if an AP doesn't have local DNS or uses a non-standard port.
 
+### 👥 People
+
+Each person has `macs` (their devices), `ssids`, or both:
+
+```yaml
+people:
+  alice:
+    macs:
+      - "AA:BB:CC:DD:EE:01"
+  guest:
+    ssids:
+      - "GuestNet"
+```
+
+A person with `ssids` is home while **any** station is on one of those SSIDs — a guest network, where the MACs are unknown and phones randomise them. When the SSID goes empty the person leaves after `departure_timeout`, on any node: the 18h interior safety net does not apply. A MAC listed in some person's `macs` stays theirs on any SSID. The SSID comes from the exporter's `wifi_network_*{ifname,ssid}` lines, matched to the station's `ifname`; a station the exporter gives no SSID for counts for no SSID person.
+
 ### ⏱️ Timeouts
 
 `departure_timeout` (seconds, default `120`) — how long a device can be absent from exit nodes before the person is marked away. Used for exit nodes, or for all nodes if no exit nodes are configured.
