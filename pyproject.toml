@@ -23,7 +23,7 @@ dev = [
     "pytest-timeout>=2.3",
     "hypothesis>=6.100",
     "pyright>=1.1.380",
-    "ruff>=0.6.0",
+    "ruff==0.15.11",             # same as .pre-commit-config.yaml: a new ruff brings new rules
     "pre-commit>=3.7",
     "aiohttp[speedups]>=3.9",    # for aiohttp test server
 ]
