@@ -76,7 +76,10 @@ PresenceEngine.process_event(now, event)  →  list[StateChange]  → same publi
 - `engine.py` — pure logic, no I/O, no `datetime.now()` internally;
   `now` injected from caller. State per MAC: `CONNECTED → DEPARTING → AWAY`.
 - `sources/exporters.py` — parallel HTTP scrape of `/metrics`, regex
-  parse of `wifi_station_signal_dbm{mac="..."} <rssi>`, DNS + session
+  parse of `wifi_station_signal_dbm{ifname,mac} <rssi>`, kept only where
+  `wifi_station_authorized{ifname,mac}` is 1 (association alone proves
+  nothing: any MAC, no credential); an AP without that metric is unhealthy,
+  not empty. Collector: package wifi-dethrash-collector. DNS + session
   pooling, health tracking (only logs on transition healthy↔unreachable)
 - `sources/events.py` — aiohttp `POST /event` for AP push events
   (`event_port`); per-node bearer token, constant-time compare; 204

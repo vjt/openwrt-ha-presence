@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- 🔒 **Only authorized stations are present.** `wifi_station_signal_dbm` lists every station that has associated, and on a WPA network that takes any MAC and no credential: from the street, a sniffed MAC could keep somebody "home" for `away_timeout` and the alarm from arming. A reading now needs `wifi_station_authorized{ifname,mac} 1` on the same interface. **APs need the `wifi_authorized` collector first** (`wifi-dethrash-collector` ≥ 0.5.0): without it a node is `node_unreachable`.
+
 ### Added
 - ⚡ **AP push events** — optional `POST /event` listener (`event_port`) with per-node bearer tokens (`nodes.<name>.token`). A pushed `assoc` moves the device to that AP's room at once and holds it there for `event_hold` seconds (default 10) against stale scrapes; `disassoc` is log-only, departures stay scrape-driven. Untracked MACs get the same 204 as tracked ones (no oracle). AP-side ucode daemon in `contrib/openwrt/` (ubus subscriber on `hostapd.*`, pushes on `sta-authorized`, async `uclient-fetch` with 2 s timeout). Needs ucode on the AP (OpenWrt 22.03+; 19.07 stays scrape-only). Measured hostapd association → MQTT delivered: 0.1–0.6 s. See `docs/plans/2026-11-01-ap-push-events.md`
 

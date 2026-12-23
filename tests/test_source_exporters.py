@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 
+import pytest
 from aiohttp import web
 
 from openwrt_presence.domain import Mac, NodeName
@@ -18,10 +19,33 @@ SAMPLE_METRICS = """\
 wifi_station_signal_dbm{ifname="phy1-ap0",mac="AA:BB:CC:11:22:01"} -55
 wifi_station_signal_dbm{ifname="phy1-ap0",mac="AA:BB:CC:11:22:04"} -42
 wifi_station_signal_dbm{ifname="phy0-ap0",mac="AA:BB:CC:11:22:05"} -63
+# TYPE wifi_station_authorized gauge
+wifi_station_authorized{ifname="phy1-ap0",mac="aa:bb:cc:11:22:01"} 1
+wifi_station_authorized{mac="aa:bb:cc:11:22:04",ifname="phy1-ap0"} 1
+wifi_station_authorized{ifname="phy0-ap0",mac="aa:bb:cc:11:22:05"} 1
 # HELP node_cpu_seconds_total CPU time
 # TYPE node_cpu_seconds_total counter
 node_cpu_seconds_total{cpu="0",mode="idle"} 123456.78
 """
+
+
+def _station_metrics(
+    signal: str = "-55",
+    authorized: str | None = "1",
+    authorized_ifname: str = "phy1-ap0",
+) -> str:
+    """One station as an AP exports it; None = hostapd does not list it."""
+    text = (
+        'wifi_station_signal_dbm{ifname="phy1-ap0",mac="AA:BB:CC:DD:EE:01"} '
+        f"{signal}\n"
+        "# TYPE wifi_station_authorized gauge\n"
+    )
+    if authorized is not None:
+        text += (
+            f'wifi_station_authorized{{ifname="{authorized_ifname}",'
+            f'mac="aa:bb:cc:dd:ee:01"}} {authorized}\n'
+        )
+    return text
 
 
 def _make_source(
@@ -72,21 +96,49 @@ class TestMetricsParsing:
         readings = ExporterSource._parse_metrics(SAMPLE_METRICS, NodeName("ap-living"))
         assert all(r.rssi < 0 for r in readings)
 
-    def test_empty_metrics(self):
-        readings = ExporterSource._parse_metrics("", NodeName("ap-living"))
-        assert readings == []
-
-    def test_no_wifi_metrics(self):
-        text = 'node_cpu_seconds_total{cpu="0"} 123.45\n'
+    def test_no_stations_on_a_healthy_ap(self):
+        text = "# TYPE wifi_station_authorized gauge\n"
         readings = ExporterSource._parse_metrics(text, NodeName("ap-living"))
         assert readings == []
 
     def test_handles_float_rssi(self):
-        text = (
-            'wifi_station_signal_dbm{ifname="phy1-ap0",mac="AA:BB:CC:DD:EE:01"} -55.7\n'
-        )
+        text = _station_metrics(signal="-55.7")
         readings = ExporterSource._parse_metrics(text, NodeName("ap-living"))
         assert readings[0].rssi == -55
+
+    def test_associated_but_unauthorized_station_is_not_present(self):
+        """A stranger can associate with anybody's MAC and never authenticate."""
+        text = _station_metrics(authorized="0")
+        assert ExporterSource._parse_metrics(text, NodeName("ap-living")) == []
+
+    def test_station_unknown_to_hostapd_is_not_present(self):
+        text = _station_metrics(authorized=None)
+        assert ExporterSource._parse_metrics(text, NodeName("ap-living")) == []
+
+    def test_authorization_on_another_interface_does_not_count(self):
+        text = _station_metrics(authorized_ifname="phy0-ap0")
+        assert ExporterSource._parse_metrics(text, NodeName("ap-living")) == []
+
+    def test_ap_without_the_authorized_metric_raises(self):
+        """Collector missing or failed: the node is blind, not empty."""
+        text = _station_metrics().split("# TYPE", 1)[0]
+        assert text.startswith("wifi_station_signal_dbm{")
+        with pytest.raises(ValueError, match="wifi_station_authorized"):
+            ExporterSource._parse_metrics(text, NodeName("ap-living"))
+
+    @pytest.mark.parametrize("value", ["2", "true", "", "-1"])
+    def test_malformed_authorized_value_raises(self, value: str):
+        text = _station_metrics(authorized=value)
+        with pytest.raises(ValueError, match="malformed metric line"):
+            ExporterSource._parse_metrics(text, NodeName("ap-living"))
+
+    def test_signal_line_without_ifname_raises(self):
+        text = (
+            "# TYPE wifi_station_authorized gauge\n"
+            'wifi_station_signal_dbm{mac="AA:BB:CC:DD:EE:01"} -55\n'
+        )
+        with pytest.raises(ValueError, match="malformed metric line"):
+            ExporterSource._parse_metrics(text, NodeName("ap-living"))
 
     def test_filters_to_tracked_macs(self):
         source = _make_source(tracked_macs={"aa:bb:cc:11:22:01"})
@@ -100,8 +152,11 @@ class TestMetricsParsing:
 # ── HTTP integration tests (aiohttp test server) ──────────────────────
 _METRICS_SAMPLE_SHORT = """# HELP wifi_station_signal_dbm
 # TYPE wifi_station_signal_dbm gauge
-wifi_station_signal_dbm{mac="aa:bb:cc:dd:ee:01"} -55
-wifi_station_signal_dbm{mac="aa:bb:cc:dd:ee:02"} -70
+wifi_station_signal_dbm{ifname="phy1-ap0",mac="aa:bb:cc:dd:ee:01"} -55
+wifi_station_signal_dbm{ifname="phy1-ap0",mac="aa:bb:cc:dd:ee:02"} -70
+# TYPE wifi_station_authorized gauge
+wifi_station_authorized{ifname="phy1-ap0",mac="aa:bb:cc:dd:ee:01"} 1
+wifi_station_authorized{ifname="phy1-ap0",mac="aa:bb:cc:dd:ee:02"} 1
 """
 
 
@@ -332,7 +387,10 @@ class TestLargeChunkedBody:
             await resp.write(filler)
             await resp.write(
                 b'wifi_station_signal_dbm{ifname="phy1-ap0",'
-                b'mac="AA:BB:CC:DD:EE:01"} -55\n',
+                b'mac="AA:BB:CC:DD:EE:01"} -55\n'
+                b"# TYPE wifi_station_authorized gauge\n"
+                b'wifi_station_authorized{ifname="phy1-ap0",'
+                b'mac="aa:bb:cc:dd:ee:01"} 1\n',
             )
             await resp.write_eof()
             return resp

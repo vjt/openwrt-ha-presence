@@ -168,15 +168,20 @@ automation:
 
 ## 📡 OpenWrt prerequisites
 
-### RSSI metrics exporter
+### Station metrics
 
-Each AP needs [`prometheus-node-exporter-lua`](https://openwrt.org/docs/guide-user/perf_and_log/statistic.custom#prometheus_metrics) with the `wifi_stations` collector enabled. This exposes `wifi_station_signal_dbm` per associated station.
+Each AP needs [`prometheus-node-exporter-lua`](https://openwrt.org/docs/guide-user/perf_and_log/statistic.custom#prometheus_metrics) with two collectors:
 
-Install on OpenWrt:
+- `wifi_stations` (stock package): `wifi_station_signal_dbm`, the signal of every *associated* station.
+- `wifi_authorized` (package `wifi-dethrash-collector` ≥ 0.5.0, from [openwrt-dethrash](https://github.com/vjt/openwrt-dethrash)): `wifi_station_authorized`, 1 for the stations that finished authentication.
+
+Both are required. On a WPA network anybody can associate with any MAC and no credential: only an authorized station counts as present. An AP that does not export `wifi_station_authorized` is reported as `node_unreachable`, never read as empty.
+
+Install on OpenWrt 25.12 (`opkg` on older releases):
 
 ```bash
-opkg update
-opkg install prometheus-node-exporter-lua prometheus-node-exporter-lua-wifi_stations
+apk add prometheus-node-exporter-lua prometheus-node-exporter-lua-wifi_stations
+apk add wifi-dethrash-collector   # or copy wifi_authorized.lua to /usr/lib/lua/prometheus-collectors/
 /etc/init.d/prometheus-node-exporter-lua restart
 ```
 

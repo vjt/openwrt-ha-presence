@@ -14,14 +14,40 @@ from openwrt_presence.domain import Mac, NodeName, StationReading
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
 
-_METRIC_PREFIX = "wifi_station_signal_dbm"
-_METRIC_RE = re.compile(
-    r'^wifi_station_signal_dbm\{[^}]*mac="([^"]+)"[^}]*\}\s+(-?\d+(?:\.\d+)?)\s*$',
+_SIGNAL_METRIC = "wifi_station_signal_dbm"
+_AUTHORIZED_METRIC = "wifi_station_authorized"
+_AUTHORIZED_TYPE_LINE = f"# TYPE {_AUTHORIZED_METRIC} gauge"
+# Label order is not fixed: Lua tables iterate in any order.
+_LABELS = (
+    r'\{(?=[^}]*\bifname="(?P<ifname>[^"]+)")'
+    r'(?=[^}]*\bmac="(?P<mac>[^"]+)")[^}]*\}'
+)
+_SIGNAL_RE = re.compile(
+    rf"^{_SIGNAL_METRIC}{_LABELS}\s+(?P<value>-?\d+(?:\.\d+)?)\s*$",
+)
+_AUTHORIZED_RE = re.compile(
+    rf"^{_AUTHORIZED_METRIC}{_LABELS}\s+(?P<value>[01])\s*$",
 )
 
 
+def _parse_station_line(
+    pattern: re.Pattern[str], line: str, ap: NodeName
+) -> tuple[str, Mac, str]:
+    """Return (ifname, mac, value) of a metric line, or raise ValueError."""
+    m = pattern.match(line)
+    if m is None:
+        raise ValueError(f"{ap}: malformed metric line: {line!r}")
+    return m["ifname"], Mac(m["mac"].lower().replace("-", ":")), m["value"]
+
+
 class ExporterSource:
-    """Scrapes /metrics on each AP for wifi_station_signal_dbm."""
+    """Scrapes /metrics on each AP for the stations that are authorized.
+
+    ``wifi_station_signal_dbm`` lists every *associated* station, and on a
+    WPA network anybody can associate with any MAC and no credential.
+    ``wifi_station_authorized`` says who finished authentication: only those
+    are readings.
+    """
 
     def __init__(
         self,
@@ -116,25 +142,41 @@ class ExporterSource:
 
     @staticmethod
     def _parse_metrics(text: str, ap: NodeName) -> list[StationReading]:
-        """Parse Prometheus text exposition format for wifi RSSI metrics.
+        """Parse the Prometheus text format into readings of authorized stations.
 
-        Lines that look like our metric (start with the prefix) but fail to
-        parse raise ValueError. That bubbles up to the per-AP try/except in
-        query() and the node gets marked unhealthy — the operator sees
-        node_unreachable and investigates. Silent skipping of garbage from
-        an AP hides real bugs.
+        A station counts only if hostapd reports it authorized on the same
+        interface that reports its signal.
+
+        Raises ValueError when a line of our metrics does not parse, and when
+        the AP does not export ``wifi_station_authorized`` at all (collector
+        missing or failed: the node is blind, not empty). That bubbles up to
+        the per-AP try/except in query() and the node gets marked unhealthy —
+        the operator sees node_unreachable and investigates. Silent skipping
+        of garbage from an AP hides real bugs.
         """
-        readings: list[StationReading] = []
+        signals: list[tuple[str, Mac, int]] = []
+        authorized: set[tuple[str, Mac]] = set()
+        authorized_exported = False
         for line in text.splitlines():
-            if not line.startswith(_METRIC_PREFIX):
-                continue
-            m = _METRIC_RE.match(line)
-            if m is None:
-                raise ValueError(f"{ap}: malformed metric line: {line!r}")
-            mac = Mac(m.group(1).lower().replace("-", ":"))
-            rssi = int(float(m.group(2)))
-            readings.append(StationReading(mac=mac, ap=ap, rssi=rssi))
-        return readings
+            if line == _AUTHORIZED_TYPE_LINE:
+                authorized_exported = True
+            elif line.startswith(_SIGNAL_METRIC):
+                ifname, mac, value = _parse_station_line(_SIGNAL_RE, line, ap)
+                signals.append((ifname, mac, int(float(value))))
+            elif line.startswith(_AUTHORIZED_METRIC):
+                ifname, mac, value = _parse_station_line(_AUTHORIZED_RE, line, ap)
+                if value == "1":
+                    authorized.add((ifname, mac))
+        if not authorized_exported:
+            raise ValueError(
+                f"{ap}: no {_AUTHORIZED_METRIC} metric: is the wifi_authorized "
+                "collector (package wifi-dethrash-collector) installed?"
+            )
+        return [
+            StationReading(mac=mac, ap=ap, rssi=rssi)
+            for ifname, mac, rssi in signals
+            if (ifname, mac) in authorized
+        ]
 
     def _filter_tracked(self, readings: list[StationReading]) -> list[StationReading]:
         """Keep only readings for tracked MACs."""
