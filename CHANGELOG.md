@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-23
+
 ### Security
 - 🔒 **Only authorized stations are present.** `wifi_station_signal_dbm` lists every station that has associated, and on a WPA network that takes any MAC and no credential: from the street, a sniffed MAC could keep somebody "home" for `away_timeout` and the alarm from arming. A reading now needs `wifi_station_authorized{ifname,mac} 1` on the same interface. **APs need the `wifi_authorized` collector first** (`wifi-dethrash-collector` ≥ 0.5.0): without it a node is `node_unreachable`.
 
@@ -172,7 +174,8 @@ Optional. With no `exit: true` markers, every node keeps using `departure_timeou
 - 🧪 Unit tests and integration replay tests
 - 📖 README + MIT license
 
-[Unreleased]: https://github.com/vjt/openwrt-ha-presence/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/vjt/openwrt-ha-presence/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/vjt/openwrt-ha-presence/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/vjt/openwrt-ha-presence/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/vjt/openwrt-ha-presence/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/vjt/openwrt-ha-presence/compare/v0.3.0...v0.4.0
